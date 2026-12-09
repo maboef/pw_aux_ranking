@@ -66,9 +66,9 @@ if __name__ == '__main__':
     data_path = (current_dir / 'data/raw')
     Path(data_path).mkdir(parents=True, exist_ok=True)
 
-    random_split = pd.read_csv(data_path / 'pivotted_kinase_data_random_split.csv')
-    cluster_split = pd.read_csv(data_path / 'pivotted_kinase_data_cluster_split.csv')
-    regression_data = pd.read_csv(data_path / 'regression_kinase_data.csv.gz')
+    random_split = pd.read_parquet(data_path / 'pivotted_kinase_data_random_split.parquet')
+    cluster_split = pd.read_parquet(data_path / 'pivotted_kinase_data_cluster_split.parquet')
+    regression_data = pd.read_parquet(data_path / 'regression_kinase_data.parquet')
     
     regression_data['rank_split'] = np.nan
     regression_data[['Activity_ID', 'Quality', 'source', 'SMILES', 'target_id', 'accession', 'fixed_relation', 'pchembl_value_Mean']]
@@ -79,17 +79,17 @@ if __name__ == '__main__':
     cluster_base = cluster_base[necessary_columns]
     random_base = random_base[necessary_columns]
     
-    cluster_base.to_csv(current_dir / 'data/datasets/cluster_split_base_set.csv', index=False)
-    random_base.to_csv(current_dir / 'data/datasets/random_split_base_set.csv', index=False)
+    cluster_base.to_parquet(current_dir / 'data/datasets/cluster_split_base_set.parquet')
+    random_base.to_parquet(current_dir / 'data/datasets/random_split_base_set.parquet')
     
     # inclusion of rank_split column
     cluster_rank = standardize_base(cluster_base)
     random_rank = standardize_base(random_base)
-    cluster_rank.to_csv(current_dir / 'data/datasets/cluster_split_base_rank_set.csv', index=False)
-    random_rank.to_csv(current_dir / 'data/datasets/random_split_base_rank_set.csv', index=False)
+    cluster_rank.to_parquet(current_dir / 'data/datasets/cluster_split_base_rank_set.parquet')
+    random_rank.to_parquet(current_dir / 'data/datasets/random_split_base_rank_set.parquet')
 
     # gather saifudeen percent inhibition data and merge with base data
-    pct_inh_saifudeen_data = pd.read_csv(current_dir / 'data/datasets/saifudeen_percent_inhibition_data.csv')
+    pct_inh_saifudeen_data = pd.read_parquet(current_dir / 'data/datasets/saifudeen_percent_inhibition_data.parquet')
     compounds = pd.DataFrame({'SMILES':pct_inh_saifudeen_data['SMILES'].unique(), 'drug_name':pct_inh_saifudeen_data['drug_name'].unique()})
     standardized = compounds.SMILES.apply(standardize_compounds)
     compounds['SMILES'], compounds['InChIKey'] = zip(*standardized)
@@ -103,8 +103,8 @@ if __name__ == '__main__':
     cluster_merged = merge_sets(cluster_rank, pct_inh_saifudeen_data)
     random_merged = merge_sets(random_rank, pct_inh_saifudeen_data)
 
-    cluster_merged.to_csv(current_dir / 'data/datasets/cluster_split_ext_rank_set.csv', index=False)
-    random_merged.to_csv(current_dir / 'data/datasets/random_split_ext_rank_set.csv', index=False)
+    cluster_merged.to_parquet(current_dir / 'data/datasets/cluster_split_ext_rank_set.parquet')
+    random_merged.to_parquet(current_dir / 'data/datasets/random_split_ext_rank_set.parquet')
     
     cluster_merged['rank_pchembl_value_Mean'] = cluster_merged['pchembl_value_Mean'] 
     cluster_merged['rank_percent_inhibition'] = cluster_merged['percent_inhibition'] 
@@ -112,8 +112,8 @@ if __name__ == '__main__':
     random_merged['rank_pchembl_value_Mean'] = random_merged['pchembl_value_Mean'] 
     random_merged['rank_percent_inhibition'] = random_merged['percent_inhibition'] 
     
-    cluster_merged.to_csv(current_dir / 'data/datasets/cluster_split_ext_rank_cont_set.csv', index=False)
-    random_merged.to_csv(current_dir / 'data/datasets/random_split_ext_rank_cont_set.csv', index=False)
+    cluster_merged.to_parquet(current_dir / 'data/datasets/cluster_split_ext_rank_cont_set.parquet')
+    random_merged.to_parquet(current_dir / 'data/datasets/random_split_ext_rank_cont_set.parquet')
 
 
 
