@@ -1,5 +1,5 @@
 import numpy as np
-import pandas as pd
+import polars as pl
 
 import re
 import json
@@ -30,7 +30,7 @@ def retrieve_kinase_data_from_Papyrus(version : str = '05.7', plusplus : bool = 
 
     Returns
     -------
-    all_kinase_data : pd.DataFrame
+    all_kinase_data : pl.DataFrame
         Filtered kinase data
     """
 
@@ -41,30 +41,36 @@ def retrieve_kinase_data_from_Papyrus(version : str = '05.7', plusplus : bool = 
             .keep_activity_type(activity_types=['any'])
             .keep_source(source=sources))
     all_kinase_data = data.consume_chunks(progress=True)
-    print('Number of kinase targets: {}'.format(all_kinase_data.target_id.nunique()))
-    print('Number of activity points before filtering: {}'.format(all_kinase_data.shape[0]))
+    print('Number of kinase targets: {}'.format(all_kinase_data['target_id'].n_unique()))
+    print('Number of activity points before filtering: {}'.format(all_kinase_data.height))
     return all_kinase_data
 
 # %%
-def filter_data(data: pd.DataFrame):
-    data['SMILES'] = (
-        data['SMILES']
-        .apply(Chem.MolFromSmiles)
-        .apply(Chem.MolToSmiles)
+def filter_data(data: pl.DataFrame):
+    data = data.with_columns(
+        pl.col('SMILES')
+        .map_elements(
+            lambda s: Chem.MolToSmiles(Chem.MolFromSmiles(s)),
+            return_dtype=pl.Utf8,
+        )
+        .alias('SMILES')
     )
 
     # Remove compounds with MW > 1000 Da
-    data = data[
-        data.SMILES.apply(Chem.MolFromSmiles).apply(Descriptors.MolWt) < 1000
-    ].reset_index(drop=True)
+    data = data.filter(
+        pl.col('SMILES').map_elements(
+            lambda s: Descriptors.MolWt(Chem.MolFromSmiles(s)),
+            return_dtype=pl.Float64,
+        ) < 1000
+    )
 
-    print(f'Number of activity points after removing molecules with MW > 1000: {data.shape[0]}')
+    print(f'Number of activity points after removing molecules with MW > 1000: {data.height}')
     return data
 
 
 def abstract_parser(document_ids : List, keyword_list : List):
 
-    """ 
+    """
     Parse abstracts from PubMed, PubChem and Crossref
     for binding type keywords
 
@@ -158,7 +164,7 @@ def patent_parser(pantents : List, keywords : List):
     return selected_abstracts
 
 
-def filter_allosteric_compounds(data):
+def filter_allosteric_compounds(data: pl.DataFrame):
 
     """
     Filter out allosteric compounds in 3 steps:
@@ -170,12 +176,12 @@ def filter_allosteric_compounds(data):
 
     Parameters
     ----------
-    data : pd.DataFrame
+    data : pl.DataFrame
         Papyrus data
 
     Returns
     -------
-    data : pd.DataFrame
+    data : pl.DataFrame
         Filtered Papyrus data
     """
 
@@ -215,12 +221,12 @@ def filter_allosteric_compounds(data):
 
     ]
 
-    data_allo = data.copy()
+    data_allo = data.clone()
 
-    # 1. Filter out compounds with a binding type keyword in the chembl assays description    
+    # 1. Filter out compounds with a binding type keyword in the chembl assays description
     # Get all chembl assay IDs
     chembl_assay_ids = []
-    for aids in data.AID.unique():
+    for aids in data['AID'].unique().to_list():
         for aid in aids.split(';'):
             if 'CHEMBL' in aid:
                 chembl_assay_ids.append(aid)
@@ -228,58 +234,59 @@ def filter_allosteric_compounds(data):
 
     # Parse chembl assay descriptions
     selected_assays = chembl_description_parser(chembl_assay_ids, allosteric_keywords)
+    selected_assays_set = set(selected_assays)
 
     # Drop allosteric compounds
     allosteric_smiles = []
-    for smiles, aids in zip(data.SMILES, data.AID):
+    for smiles, aids in zip(data['SMILES'], data['AID']):
         for aid in aids.split(';'):
-            if aid in selected_assays:
+            if aid in selected_assays_set:
                 allosteric_smiles.append(smiles)
                 break
-    data = data[~data.SMILES.isin(allosteric_smiles)].reset_index(drop=True)
-    print(f'Number of activity points after removing allosteric compounds (ChEMBL assay descriptions): {data.shape[0]}')
+    data = data.filter(~pl.col('SMILES').is_in(allosteric_smiles))
+    print(f'Number of activity points after removing allosteric compounds (ChEMBL assay descriptions): {data.height}')
 
     # 2. Filter out compounds with a binding type keyword in the abstracts (from PubMed or PubChem)
     # Get all PubChemAIDs, PMIDs and DOIs from document IDs
     parsable_docs = []
-    for doc_ids in data.all_doc_ids.unique():
+    for doc_ids in data['all_doc_ids'].unique().to_list():
         for doc_id in doc_ids.split(';'):
             if 'PMID' in doc_id or 'PubChemAID' in doc_id or 'DOI' in doc_id:
                 parsable_docs.append(doc_id)
     parsable_docs = list(set(parsable_docs))
 
     # Parse abstracts
-    selected_doc_ids = abstract_parser(parsable_docs, allosteric_keywords)
+    selected_doc_ids = set(abstract_parser(parsable_docs, allosteric_keywords))
 
     # Drop allosteric compounds
-    for smiles, doc_ids in zip(data.SMILES, data.all_doc_ids):
+    for smiles, doc_ids in zip(data['SMILES'], data['all_doc_ids']):
         for doc_id in doc_ids.split(';'):
             if doc_id in selected_doc_ids:
                 allosteric_smiles.append(smiles)
                 break
-    data = data[~data.SMILES.isin(allosteric_smiles)].reset_index(drop=True)
-    print(f'Number of activity points after removing allosteric compounds (abstracts): {data.shape[0]}')
+    data = data.filter(~pl.col('SMILES').is_in(allosteric_smiles))
+    print(f'Number of activity points after removing allosteric compounds (abstracts): {data.height}')
 
     # 3. Filter out compounds with a binding type keyword in the patents
     # Get all patent IDs
     patent_ids = []
-    for doc_ids in data.all_doc_ids.unique():
+    for doc_ids in data['all_doc_ids'].unique().to_list():
         for doc_id in doc_ids.split(';'):
             if 'PATENT' in doc_id:
                 patent_ids.append(doc_id)
     patent_ids = list(set(patent_ids))
 
     # Parse patents
-    selected_patents = patent_parser(patent_ids, allosteric_keywords)
+    selected_patents = set(patent_parser(patent_ids, allosteric_keywords))
 
     # Drop allosteric compounds
-    for smiles, doc_ids in zip(data.SMILES, data.all_doc_ids):
+    for smiles, doc_ids in zip(data['SMILES'], data['all_doc_ids']):
         for doc_id in doc_ids.split(';'):
             if doc_id in selected_patents:
                 allosteric_smiles.append(smiles)
                 break
-    data = data[~data.SMILES.isin(allosteric_smiles)].reset_index(drop=True)
-    print(f'Number of activity points after removing allosteric compounds (patents): {data.shape[0]}')
+    data = data.filter(~pl.col('SMILES').is_in(allosteric_smiles))
+    print(f'Number of activity points after removing allosteric compounds (patents): {data.height}')
 
 
     # 4. Drop compounds similar to allosteric compounds
@@ -287,29 +294,29 @@ def filter_allosteric_compounds(data):
         return data
 
     allosteric_smiles = list(set(allosteric_smiles))
-    other_smiles = data['SMILES'].unique()
+    other_smiles = data['SMILES'].unique().to_list()
     allosteric_fps = [AllChem.GetMorganFingerprintAsBitVect(Chem.MolFromSmiles(smiles), 3, nBits=2048) for smiles in allosteric_smiles]
     other_fps = [AllChem.GetMorganFingerprintAsBitVect(Chem.MolFromSmiles(smiles), 3, nBits=2048) for smiles in other_smiles]
 
+    similar_smiles = []
     for smiles, fp in zip(other_smiles, other_fps):
         max_tanimoto = np.max(DataStructs.BulkTanimotoSimilarity(fp, allosteric_fps))
         if max_tanimoto > 0.8:
-            data = data[data.SMILES != smiles]
-            allosteric_smiles.append(smiles)
+            similar_smiles.append(smiles)
 
-    data = data.reset_index(drop=True)
-    print(f'Number of activity points after removing compounds similar to allosteric compounds: {data.shape[0]}')
+    data = data.filter(~pl.col('SMILES').is_in(similar_smiles))
+    allosteric_smiles.extend(similar_smiles)
+    print(f'Number of activity points after removing compounds similar to allosteric compounds: {data.height}')
 
-    data_allo = data_allo[data_allo.SMILES.isin(allosteric_smiles)].reset_index(drop=True)
+    data_allo = data_allo.filter(pl.col('SMILES').is_in(allosteric_smiles))
 
     return data, data_allo
 
 
-def correct_relation(data): #, sources, pchem_vals):
+def correct_relation(data: pl.DataFrame): #, sources, pchem_vals):
     print(f"initiation relation counts: {data['relation'].value_counts()}")
-    data['fixed_relation'] = data['relation']
-    # is_selected = data['source'].isin(sources) & data['pchembl_value_Mean'].isin(pchem_vals)
-    # data.loc[is_selected, 'fixed_relation'] = '<'
+    # is_selected = pl.col('source').is_in(sources) & pl.col('pchembl_value_Mean').is_in(pchem_vals)
+    # data = data.with_columns(pl.when(is_selected).then(pl.lit('<')).otherwise(pl.col('fixed_relation')).alias('fixed_relation'))
     mapping = {
         '<;<=': '<',
         '<=;<': '<',
@@ -318,7 +325,12 @@ def correct_relation(data): #, sources, pchem_vals):
         '>=;>': '>',
         '>=':   '>'
     }
-    data['fixed_relation'] = data['fixed_relation'].replace(mapping).fillna('=')
+    data = data.with_columns(
+        pl.col('relation')
+        .replace(mapping)
+        .fill_null('=')
+        .alias('fixed_relation')
+    )
     print(f"fixed relation counts: {data['fixed_relation'].value_counts()}")
     return data
 
@@ -328,22 +340,20 @@ if __name__ == '__main__':
     data_path = (current_dir / 'data/raw')
     Path(data_path).mkdir(parents=True, exist_ok=True)
 
-    complete_papyrus_kinase_data = retrieve_kinase_data_from_Papyrus(version='05.7', plusplus=False, min_quality='low')
-    # complete_papyrus_kinase_data.to_csv((data_path / '01_raw_kinase_data.csv.gz'), index=False)
-    complete_papyrus_kinase_data = complete_papyrus_kinase_data.drop(['Classification', 'pchembl_value_MAD', 'pchembl_value_Median', 'pchembl_value_N', 'pchembl_value_SEM', 'pchembl_value_StdDev', 'InChI_AuxInfo', 'InChI'], axis=1, errors='raise')
-    # complete_papyrus_kinase_data.to_csv((data_path / '01_raw_kinase_data.csv.gz'), index=False)
-    size_filtered_kinase_data = filter_data(complete_papyrus_kinase_data)
-    # size_filtered_kinase_data.to_csv((data_path / '02_size_kinase_data.csv.gz'), index=False)
-    orthosteric_kinase_data, allosteric_kinase_data = filter_allosteric_compounds(size_filtered_kinase_data)
-    # orthosteric_kinase_data.to_csv((data_path / '03_orthosteric_kinase_data.csv.gz'), index=False)
-    # allosteric_kinase_data.to_csv((data_path / '03_allosteric_kinase_data.csv.gz'), index=False)
-    # orthosteric_kinase_data = pd.read_csv(data_path / '03_orthosteric_kinase_data.csv.gz')
-    # allosteric_kinase_data = pd.read_csv(data_path / '03_allosteric_kinase_data.csv.gz')
+    # complete_papyrus_kinase_data = retrieve_kinase_data_from_Papyrus(version='05.7', plusplus=False, min_quality='low')
+    # complete_papyrus_kinase_data.write_parquet((data_path / '01_raw_kinase_data.parquet'))
+    # complete_papyrus_kinase_data = complete_papyrus_kinase_data.drop(['Classification', 'pchembl_value_MAD', 'pchembl_value_Median', 'pchembl_value_N', 'pchembl_value_SEM', 'pchembl_value_StdDev', 'InChI_AuxInfo', 'InChI'], strict=True)
+    # complete_papyrus_kinase_data.write_parquet((data_path / '01_raw_kinase_data.parquet'))
+    # size_filtered_kinase_data = filter_data(complete_papyrus_kinase_data)
+    # size_filtered_kinase_data.write_parquet((data_path / '02_size_kinase_data.parquet'))
+    # orthosteric_kinase_data, allosteric_kinase_data = filter_allosteric_compounds(size_filtered_kinase_data)
+    # orthosteric_kinase_data.write_parquet((data_path / '03_orthosteric_kinase_data.parquet'))
+    # allosteric_kinase_data.write_parquet((data_path / '03_allosteric_kinase_data.parquet'))
+    orthosteric_kinase_data = pl.read_parquet(data_path / '03_orthosteric_kinase_data.parquet')
+    allosteric_kinase_data = pl.read_parquet(data_path / '03_allosteric_kinase_data.parquet')
 
     allosteric_kinase_data_fixed = correct_relation(allosteric_kinase_data)
     orthosteric_kinase_data_fixed = correct_relation(orthosteric_kinase_data)
-    
-    orthosteric_kinase_data.to_csv((data_path / 'orthosteric_kinase_data_corr_rel.csv.gz'), index=False)
-    allosteric_kinase_data.to_csv((data_path / 'allosteric_kinase_data_corr_rel.csv.gz'), index=False)
 
-
+    orthosteric_kinase_data.write_parquet((data_path / 'orthosteric_kinase_data_corr_rel.parquet'))
+    allosteric_kinase_data.write_parquet((data_path / 'allosteric_kinase_data_corr_rel.parquet'))
