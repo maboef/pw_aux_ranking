@@ -32,7 +32,7 @@ if __name__ == '__main__':
     current_dir = Path(__file__).resolve().parent.parent
     data_path = (current_dir / 'data/raw')
 
-    orthosteric_kinase_data = pd.read_csv(data_path / 'orthosteric_kinase_data_corr_rel.csv.gz') 
+    orthosteric_kinase_data = pd.read_parquet(data_path / 'orthosteric_kinase_data_corr_rel.parquet') 
 
     # Pre filtering
     regression_data = orthosteric_kinase_data[orthosteric_kinase_data['pchembl_value_Mean'].notna()]
@@ -41,20 +41,20 @@ if __name__ == '__main__':
     regression_data = regression_data[regression_data['pchembl_value'].apply(keep_valid_spread, max_spread=1)]
     regression_data, targets = filter_targets(regression_data)
     binary_data = binary_data[binary_data['target_id'].isin(targets)]
-    binary_data.to_csv(data_path / 'binary_kinase_data.csv.gz', index=False)
+    binary_data.to_parquet(data_path / 'binary_kinase_data.parquet')
 
     # only keeping SMILES from high quality datapoints, if these SMILES also have medium or low quality points these will be added
     regression_data = regression_data.reset_index()
     hq_compounds = regression_data[regression_data['Quality'] == 'High'].SMILES.unique()
     regression_data = regression_data[regression_data['SMILES'].isin(hq_compounds)]
-    regression_data.to_csv(data_path / 'regression_kinase_data.csv.gz', index=False)
+    regression_data.to_parquet(data_path / 'regression_kinase_data.parquet')
     
     # pivotting and splitting on compound SMILES
     regression_data_pivot = regression_data.pivot(values='pchembl_value_Mean', index='SMILES', columns='target_id')
     regression_data_pivot = regression_data_pivot.reset_index()
 
     random_split = random_global_equilibrated_random_split(regression_data_pivot, targets, seed=24)
-    random_split.to_csv(data_path / 'pivotted_kinase_data_random_split.csv', index=False)
+    random_split.to_parquet(data_path / 'pivotted_kinase_data_random_split.parquet')
     cluster_split = dissimilaritydrive_global_balanced_cluster_split(regression_data_pivot, targets, [80, 10, 10])
-    cluster_split.to_csv(data_path / 'pivotted_kinase_data_cluster_split.csv', index=False)
+    cluster_split.to_parquet(data_path / 'pivotted_kinase_data_cluster_split.parquet')
 

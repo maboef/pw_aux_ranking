@@ -34,6 +34,18 @@ class Level:
 @dataclass(frozen=True)
 class RankRuleConfig:
     levels: Tuple[Level, ...] = ()          # priority order, first = highest
+
+class CrossLevel:
+    winner_target: int
+    loser_target: int
+    margin: float
+    lower_wins: bool = True   # winner's value must sit below the loser's by > margin
+    veto_ties: bool = True 
+
+@dataclass(frozen=True)
+class RankRuleConfig:
+    levels: Tuple[Level, ...] = ()          # priority order, first = highest
+    cross_levels: Tuple[CrossLevel, ...] = ()
     cross_rules: Tuple[CrossRule, ...] = ()
     hierarchical: bool = True               # True: first level where both samples have a value decides
                                             # False: every level votes independently, any "too close" vetoes
@@ -113,6 +125,21 @@ class MSEPlusPairwiseRankingLoss(metrics.ChempropMetric):
             w = _group_flag(T, r.winner)
             l = _group_flag(T, r.loser)
             cross |= w.unsqueeze(1) & l.unsqueeze(0)
+
+        for r in cfg.cross_levels:
+            wv = T[:, r.winner_target]
+            lv = T[:, r.loser_target]
+            both = (~torch.isnan(wv)).unsqueeze(1) & (~torch.isnan(lv)).unsqueeze(0)
+
+            # d[i, j] = loser-target value of j  -  winner-target value of i
+            d = lv.unsqueeze(0) - wv.unsqueeze(1)
+            if not r.lower_wins:
+                d = -d
+
+            cross |= both & (d > r.margin)
+            if r.veto_ties:
+                amb = both & (d.abs() <= r.margin)
+                veto |= amb | amb.T      # block the pair in both directions
     
         if cfg.cross_rules_respect_veto:
             cross &= ~veto
@@ -179,8 +206,8 @@ class MSEPlusPairwiseRankingLoss(metrics.ChempropMetric):
                 print('pair loss produced NaN')
                 return mse_loss
             else:
-                # with open('loss_log.txt', 'a') as f:
-                    # f.write(f'mse_loss: {mse_loss.item():.6f}, pair_loss: {pair_loss_.item():.6f}\n')
+                with open('loss_log.txt', 'a') as f:
+                    f.write(f'mse_loss: {mse_loss.item():.6f}, pair_loss: {pair_loss_.item():.6f}\n')
                 return mse_loss + pair_loss_
         else:
             print(f'issue calculating pair loss')
