@@ -7,6 +7,8 @@ from pathlib import Path
 from src.pw_ranked_chemprop_PCM import train_auxiliary_chemprop_PCM
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
+from src.auxiliary_ranking.rank_loss import Level, Cond, CrossRule, CrossLevel, RankRuleConfig
+
 from rdkit.Chem import rdFingerprintGenerator
 
 def add_protein_descriptors_and_pad(data, prot_descriptor_path):
@@ -39,6 +41,91 @@ def value_scaler(train, model_path):
         scaler_lookup['std'] = scaler_lookup['std'].replace(0, 1).fillna(1)
         scaler_lookup.to_csv(scaler_path, index=False)
     return scaler_lookup, scaler_path
+
+
+cfg = RankRuleConfig(
+    levels=(
+        Level(target=0, margin=0.8, higher_wins=True), # pchembl_value
+        Level(target=1, margin=20.0, higher_wins=False), # % control 0.1
+        Level(target=2, margin=20.0, higher_wins=False), # % control 1.0
+        Level(target=3, margin=20.0, higher_wins=False), # % control 10.0
+    ),
+    
+    cross_rules=(
+        # '''--- pchembl vs % ctrl 0.1 ---'''
+        CrossRule(winner=(Cond(1, "<", 5),),
+                  loser=(Cond(0, "<", 7.5),)),
+        
+        CrossRule(winner=(Cond(1, "<", 25),),
+                  loser=(Cond(0, "<", 7.0),)),
+        
+        CrossRule(winner=(Cond(1, "<", 40),),
+                  loser=(Cond(0, "<", 6.5),)),
+        
+        CrossRule(winner=(Cond(0, ">", 7.5),),
+                  loser=(Cond(1, ">", 50),)),
+        
+        CrossRule(winner=(Cond(0, ">", 7.0),),
+                  loser=(Cond(1, ">", 65),)),
+
+        CrossRule(winner=(Cond(0, ">", 6.0),),
+                  loser=(Cond(1, ">", 90),)),
+
+        
+        # '''--- pchembl vs % ctrl 1.0 ---'''
+        CrossRule(winner=(Cond(2, "<", 5),),
+                  loser=(Cond(0, "<", 6.5),)),
+        
+        CrossRule(winner=(Cond(2, "<", 25),),
+                  loser=(Cond(0, "<", 6.0),)),
+        
+        CrossRule(winner=(Cond(2, "<", 40),),
+                  loser=(Cond(0, "<", 5.5),)),
+        
+        CrossRule(winner=(Cond(0, ">", 6.5),),
+                  loser=(Cond(2, ">", 50),)),
+        
+        CrossRule(winner=(Cond(0, ">", 6.0),),
+                  loser=(Cond(2, ">", 65),)),
+
+        CrossRule(winner=(Cond(0, ">", 5.5),),
+                  loser=(Cond(2, ">", 90),)),
+
+        
+        # '''--- pchembl vs % ctrl 10.0 ---'''
+        CrossRule(winner=(Cond(3, "<", 5), ),
+                  loser=(Cond(0, "<", 5.5),)),
+        
+        CrossRule(winner=(Cond(3, "<", 25), ),
+                  loser=(Cond(0, "<", 5.0),)),
+        
+        CrossRule(winner=(Cond(3, "<", 40),),
+                  loser=(Cond(0, "<", 4.5),)),
+        
+        CrossRule(winner=(Cond(0, ">", 5.5),),
+                  loser=(Cond(3, ">", 50),)),
+        
+        CrossRule(winner=(Cond(0, ">", 5.0),),
+                  loser=(Cond(3, ">", 65),)),
+
+        CrossRule(winner=(Cond(0, ">", 4.5),), # Cond(1, "isnan")
+                  loser=(Cond(3, ">", 90),)),
+    ),
+    cross_levels=(
+        CrossLevel(winner_target=2, loser_target=3, margin=20.0, lower_wins=True),
+        CrossLevel(winner_target=1, loser_target=3, margin=20.0, lower_wins=True),
+        CrossLevel(winner_target=1, loser_target=2, margin=20.0, lower_wins=True),
+        ),
+    cross_rules_respect_veto=False
+)
+
+base_cfg = RankRuleConfig(
+    levels=(
+        Level(target=0, margin=0.8, higher_wins=True), # pchembl_value
+      ),
+    cross_rules_respect_veto=False
+)
+
 
 def run_model(
     dataset_dir,
@@ -75,13 +162,20 @@ def run_model(
     Path(model_path).mkdir(parents=True, exist_ok=True)
     data_path = dataset_dir / extension
     data_path = data_path.with_suffix('.csv')
-    
+
     prot_descriptor_path = dataset_dir / f'{protein_descriptor}_protein_descriptors.pkl'
     data = pd.read_csv(data_path)
     data['value'] = data['pchembl_value_Mean']
     data['subset'] = data['Subset']
     # data['fixed_relation'] = data['relation']
+
     
+    # sdp_data = pd.read_parquet('data/datasets/sdp_extension.parquet')
+    # sdp_data['subset'] = 'train'
+    # sdp_data['accession'] = sdp_data['uniprot_id']
+    # sdp_data['fixed_relation'] = '='
+    sdp_data = None
+    # data = pd.concat([data, sdp_data])
     data = add_protein_descriptors_and_pad(data, prot_descriptor_path)
     prot = data['protein_descriptor']
     scaled = create_apply_scaler(prot, model_path)
@@ -105,41 +199,55 @@ def run_model(
     train['value'] = (train['value'] - train['mean']) / train['std']
     valid = valid.merge(scaler_lookup, on='accession', how='left')
     valid['value'] = (valid['value'] - valid['mean']) / valid['std']
-    print(f"unique rank split values: {len(train['rank_split'].unique())}")
-    if 'rank_split' not in train:
-        train['rank_split'] = np.nan
-    if len(train['rank_split'].unique()) <5:
-        categorical_dist = 0
-    elif len(train['rank_split'].unique()) > 5:
-        categorical_dist = 1
+
+    if sdp_data:
+        params = {
+            'hidden_size': 512, 
+            'depth': 3,
+            'dropout': 0.2,
+            'ffn_num_layers': 3,
+            'activation': 'LeakyReLU',
+            'aggregation': 'mean',
+            'max_lr': 0.002,
+            'epochs': epochs,
+            'bias': False,
+            'batch_size': 512,
+            'extension': extension,
+            'seed': seed,
+            'ranking_columns':['pchembl_value_Mean', '%_control_0.1', '%_control_1.0', '%_control_10.0'],
+            'ranking_rules':cfg,
+            'balance_train':True,
+            'gpu_num': [2]} # set which GPU to use
     else:
-        print('number of unique values in rank split other than 3 or 6, check')
-    params = {
-        'hidden_size': 512, 
-        'depth': 3,
-        'dropout': 0.2,
-        'ffn_num_layers': 3,
-        'activation': 'LeakyReLU',
-        'aggregation': 'mean',
-        'max_lr': 0.002,
-        'epochs': epochs,
-        'bias': False,
-        'batch_size': 512,
-        'extension': extension,
-        'seed': seed,
-        'rank_margin_1': 1.5, # margin for pchembl_value ranking
-        'rank_margin_2' : 30, # margin for pct inhibition ranking
-        'categorical_dist': categorical_dist}
+        params = {
+            'hidden_size': 512, 
+            'depth': 3,
+            'dropout': 0.2,
+            'ffn_num_layers': 3,
+            'activation': 'LeakyReLU',
+            'aggregation': 'mean',
+            'max_lr': 0.002,
+            'epochs': epochs,
+            'bias': False,
+            'batch_size': 512,
+            'extension': extension,
+            'seed': seed,
+            'ranking_columns':['pchembl_value_Mean'],
+            'ranking_rules':base_cfg,
+            'balance_train':False,
+            'gpu_num': [2]} # set which GPU to use
+    
     model_path = (model_path / str(seed))
     trainer, model = train_auxiliary_chemprop_PCM(train, valid, model_path, **params)
 
 if __name__ == '__main__':
     current_dir = Path(__file__).resolve().parent
 
-    for seed in range(10):
+    for seed in range(5):
         seed = seed+1
         run_model(dataset_dir=current_dir / 'data/datasets/', current_dir=current_dir, protein_descriptor='Z-scales', extension='cluster_split_base_set', seed=seed) 
-    
+
+    '''
     for seed in range(10):
         seed = seed+1
         run_model(dataset_dir=current_dir / 'data/datasets/', current_dir=current_dir, protein_descriptor='Z-scales', extension='cluster_split_base_rank_set', seed=seed) 
@@ -151,4 +259,4 @@ if __name__ == '__main__':
     for seed in range(10):
         seed = seed+1
         run_model(dataset_dir=current_dir / 'data/datasets/', current_dir=current_dir, protein_descriptor='Z-scales', extension='cluster_split_ext_rank_cont_set', seed=seed) 
- 
+     '''

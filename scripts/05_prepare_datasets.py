@@ -7,7 +7,7 @@ from rdkit.Chem import Descriptors, AllChem
 from papyrus_structure_pipeline import standardizer as Papyrus_standardizer
 
 
-def standardize_compounds(smiles):
+def standardize_compounds(smiles_list):
     try:
         mol = Papyrus_standardizer.Chem.MolFromSmiles(smiles)
         mol = Papyrus_standardizer.standardize(mol)
@@ -91,8 +91,8 @@ if __name__ == '__main__':
     # gather saifudeen percent inhibition data and merge with base data
     pct_inh_saifudeen_data = pd.read_csv(current_dir / 'data/datasets/saifudeen_percent_inhibition_data.csv')
     compounds = pd.DataFrame({'SMILES':pct_inh_saifudeen_data['SMILES'].unique(), 'drug_name':pct_inh_saifudeen_data['drug_name'].unique()})
-    smiles, inchikeys = standardize_compounds(compounds.SMILES)
-    compounds['SMILES'] = smiles
+    standardized = compounds.SMILES.apply(standardize_compounds)
+    compounds['SMILES'], compounds['InChIKey'] = zip(*standardized)
 
     pct_inh_saifudeen_data = pct_inh_saifudeen_data.drop('SMILES', axis=1)
     pct_inh_saifudeen_data = pct_inh_saifudeen_data.merge(compounds, on='drug_name')
